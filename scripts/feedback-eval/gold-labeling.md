@@ -100,3 +100,22 @@ source pixels; no frozen feedback truth or detector corners were copied.
 | 0dfdb6be | Top-right desk/cover | Upper rounded paper tip near (1340,40), rather than near frame-right. |
 | 9404e0d0 | Bottom paper clipped by old quad | Handwritten sheet reaches bottom frame; visible curled BR near (950,1328). |
 | ef3daa3f | Lower-left fabric/shadow and right margin | Physical page bottom starts near y=1320 on left and y=1350 on right. |
+
+## November 30 intake: four independently labeled uploads
+
+Four new source JPEGs from the November 30 sandbox upload batch extend the
+independent gold set from 51 to 55 cases. Source bytes remain private. Corners
+were measured from visible physical boundaries before running detection;
+neither predictions nor the unmatched upload sidecar supplied ground truth.
+The private hand-label receipt includes source SHA256 hashes and page order.
+
+| ID | Boundary evidence |
+| --- | --- |
+| 0b8b1111 | Paper fills the uploaded frame; slight top/bottom edge tilt. |
+| 2093708f | Paper fills the frame; a small curled tip does not justify removing the surrounding page. |
+| d700e2c0 | Thin background wedges at top-left and bottom-left; retain the actual sloping paper edges. |
+| 4bd64461 | The target is the left sheet of an open spread. Follow its visible diagonal spine from the clipped top to the bottom-right; exclude the neighboring sheet. |
+
+Labels use visible image-boundary intersections where the paper continues
+outside the uploaded frame. Cropping cannot reconstruct content already
+missing from a source image. Cleaned outputs are never used as eval inputs.
