@@ -12,6 +12,7 @@ import androidx.test.uiautomator.Until
 import io.github.alexeygrigorev.openscan.scan.Images
 import io.github.alexeygrigorev.openscan.scan.ManualCorners
 import io.github.alexeygrigorev.openscan.scan.PageCorners
+import io.github.alexeygrigorev.openscan.scan.ScanPipeline
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -40,6 +41,12 @@ class ManualCornersInstrumentedTest {
             bitmap.recycle()
             val source = repo.loadCornerEditor(page.id)
             assertTrue(source.usedStoredPage)
+            repo.redetectPage(page.id)
+            val afterDetection = repo.loadCornerEditor(page.id)
+            assertFalse("Re-detect must retain a source for manual correction", afterDetection.usedStoredPage)
+            assertEquals(400, afterDetection.bitmap.width)
+            assertEquals(600, afterDetection.bitmap.height)
+            afterDetection.bitmap.recycle()
             val q = floatArrayOf(40f, 60f, 359f, 60f, 359f, 539f, 40f, 539f)
             repo.applyManualCorners(page.id, q, 400, 600)
             source.bitmap.recycle()
@@ -76,19 +83,27 @@ class ManualCornersInstrumentedTest {
     @Test fun dragApplyCancelAndPageActionsInRealUi() = runBlocking<Unit> {
         val title = "Manual corner UI proof"
         val doc = repo.createDocument(title)
-        val bitmap = fixture()
+        // Optional private input is supplied on-device; no real image enters the repository.
+        val realPath = InstrumentationRegistry.getArguments().getString("cornerImage")
+        val bitmap = realPath?.let { Images.decodeScaled(File(it), 3200) ?: error("Cannot decode private input") }
+            ?: fixture()
+        val width = bitmap.width
+        val height = bitmap.height
         val original = File(context.cacheDir, "corner-ui-source.jpg")
         Images.saveJpeg(bitmap, original)
-        val q = floatArrayOf(40f, 60f, 359f, 60f, 359f, 539f, 40f, 539f)
-        val page = repo.importPageBitmap(doc, bitmap, original = original,
-            autoCorners = q, imageWidth = 400, imageHeight = 600)
+        val q = if (realPath != null) ScanPipeline.detectQuad(bitmap) ?: ManualCorners.fullFrame(width, height)
+            else floatArrayOf(40f, 60f, 359f, 60f, 359f, 539f, 40f, 539f)
+        val autoCrop = ScanPipeline.crop(bitmap, q)
+        val page = repo.importPageBitmap(doc, autoCrop, original = original,
+            autoCorners = q, imageWidth = width, imageHeight = height)
+        if (autoCrop !== bitmap) autoCrop.recycle()
         bitmap.recycle()
         original.delete()
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         fun waitText(text: String) = device.wait(Until.findObject(By.text(text)), 10_000)
             ?: error("Missing UI text: $text")
         fun proof(name: String) {
-            val dir = File(context.filesDir, "corner-proof").apply { mkdirs() }
+            val dir = File(context.filesDir, if (realPath == null) "corner-proof" else "corner-proof-real").apply { mkdirs() }
             assertTrue(device.takeScreenshot(File(dir, "$name.png")))
         }
         try {
@@ -105,9 +120,9 @@ class ManualCornersInstrumentedTest {
             device.findObject(By.desc("Edit corners")).click()
             waitText("Crop preview")
             val photo = device.findObject(By.desc("Photo with four draggable corners")).visibleBounds
-            val scale = minOf(photo.width() / 400f, photo.height() / 600f)
-            val x = photo.centerX() - 200 * scale + q[0] * scale
-            val y = photo.centerY() - 300 * scale + q[1] * scale
+            val scale = minOf(photo.width().toFloat() / width, photo.height().toFloat() / height)
+            val x = photo.centerX() - width / 2f * scale + q[0] * scale
+            val y = photo.centerY() - height / 2f * scale + q[1] * scale
             device.swipe(x.toInt(), y.toInt(), (x + 24).toInt(), (y + 24).toInt(), 30)
             proof("drag-preview")
             waitText("Apply").click()
@@ -115,7 +130,7 @@ class ManualCornersInstrumentedTest {
             val saved = repo.getPage(page.id)!!
             val edited = PageCorners.decode(saved.userCorners)!!
             assertTrue("Drag must change the saved TL corner", edited[0] > q[0] + 1 && edited[1] > q[1] + 1)
-            assertEquals(400, saved.imageWidth)
+            assertEquals(width, saved.imageWidth)
             assertNotEquals(page.filePath, saved.filePath)
             device.findObject(By.desc("Edit corners")).click()
             waitText("Crop preview")
