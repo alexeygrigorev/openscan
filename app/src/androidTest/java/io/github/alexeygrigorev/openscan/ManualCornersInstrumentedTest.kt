@@ -104,6 +104,7 @@ class ManualCornersInstrumentedTest {
             ?: error("Missing UI text: $text")
         fun proof(name: String) {
             val dir = File(context.filesDir, if (realPath == null) "corner-proof" else "corner-proof-real").apply { mkdirs() }
+            device.waitForIdle()
             assertTrue(device.takeScreenshot(File(dir, "$name.png")))
         }
         try {
@@ -121,15 +122,23 @@ class ManualCornersInstrumentedTest {
             waitText("Crop preview")
             val photo = device.findObject(By.desc("Photo with four draggable corners")).visibleBounds
             val scale = minOf(photo.width().toFloat() / width, photo.height().toFloat() / height)
-            val x = photo.centerX() - width / 2f * scale + q[0] * scale
-            val y = photo.centerY() - height / 2f * scale + q[1] * scale
-            device.swipe(x.toInt(), y.toInt(), (x + 24).toInt(), (y + 24).toInt(), 30)
+            for (corner in 0..3) {
+                val x = photo.centerX() - width / 2f * scale + q[corner * 2] * scale
+                val y = photo.centerY() - height / 2f * scale + q[corner * 2 + 1] * scale
+                val dx = if (corner == 0 || corner == 3) 64 else -64
+                val dy = if (corner < 2) 64 else -64
+                device.swipe(x.toInt(), y.toInt(), (x + dx).toInt(), (y + dy).toInt(), 30)
+            }
             proof("drag-preview")
             waitText("Apply").click()
             assertTrue(device.wait(Until.gone(By.text("Crop preview")), 10_000))
             val saved = repo.getPage(page.id)!!
             val edited = PageCorners.decode(saved.userCorners)!!
-            assertTrue("Drag must change the saved TL corner", edited[0] > q[0] + 1 && edited[1] > q[1] + 1)
+            for (corner in 0..3) {
+                assertTrue("Dragging handle $corner must change its saved position",
+                    kotlin.math.abs(edited[corner * 2] - q[corner * 2]) > 1 &&
+                    kotlin.math.abs(edited[corner * 2 + 1] - q[corner * 2 + 1]) > 1)
+            }
             assertEquals(width, saved.imageWidth)
             assertNotEquals(page.filePath, saved.filePath)
             device.findObject(By.desc("Edit corners")).click()
