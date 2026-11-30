@@ -507,6 +507,12 @@ private object QuadDetector {
         ) {
             quad = frameQ.copyOf()
         }
+        // A clipped open spread can fill the frame with paper on both sides
+        // of its spine. Preserve the long bright fold instead of merging the
+        // neighboring sheet or latching onto a block of printing.
+        if (scenePap >= 0.55) {
+            clippedSpreadSheet(gray, hsv, sw, sh)?.let { sheet -> quad = sheet }
+        }
         // (texture-rescue winners skip refinement and side extension: the mask
         // outline is already the full blob, Canny edges are unreliable on these
         // scenes, and extension grows into the smooth-but-papery table — the
@@ -868,6 +874,84 @@ private object QuadDetector {
         )
         if (quad[0] !in 0.0..0.25 * sw || quad[6] !in 0.0..0.25 * sw) return null
         return quad.takeIf { paperishScore(it, hsv) >= 0.85 }
+    }
+
+    /**
+     * A full-height/width highlight at a clipped spine separates two sheets
+     * even when both share the same paper color. Require a bright ridge on
+     * bright paper along most of the line; ordinary dark printed rules,
+     * fragmented text edges and desk boundaries do not qualify.
+     */
+    private fun clippedSpreadSheet(gray: Mat, hsv: Mat, sw: Int, sh: Int): DoubleArray? {
+        val edges = Mat()
+        val lines = Mat()
+        Imgproc.Canny(gray, edges, 5.0, 20.0)
+        Imgproc.HoughLinesP(edges, lines, 1.0, Math.PI / 720.0, 50,
+            0.70 * min(sw, sh), 0.04 * max(sw, sh))
+        edges.release()
+        val pixels = ByteArray(sw * sh)
+        gray.get(0, 0, pixels)
+        val colors = ByteArray(sw * sh * 3)
+        hsv.get(0, 0, colors)
+        var winner: DoubleArray? = null
+        var bestContrast = 0.0
+        try {
+            for (row in 0 until lines.rows()) {
+                val line = lines.get(row, 0)
+                for (horizontal in listOf(false, true)) {
+                    val across = if (horizontal) sh else sw
+                    val along = if (horizontal) sw else sh
+                    val a0 = line[if (horizontal) 1 else 0]
+                    val b0 = line[if (horizontal) 0 else 1]
+                    val da = line[if (horizontal) 3 else 2] - a0
+                    val db = line[if (horizontal) 2 else 3] - b0
+                    if (abs(db) < 0.75 * along || abs(da / db) !in 0.15..0.60 ||
+                        min(b0, b0 + db) > 0.06 * along || max(b0, b0 + db) < 0.94 * along) continue
+                    val start = a0 - b0 * da / db
+                    val end = a0 + (along - 1 - b0) * da / db
+                    val leftSheet =
+                        (start in 0.45 * across..0.85 * across && end in 0.94 * across..1.06 * across) ||
+                        (end in 0.45 * across..0.85 * across && start in 0.94 * across..1.06 * across)
+                    val rightSheet =
+                        (start in 0.15 * across..0.55 * across && end in -0.06 * across..0.06 * across) ||
+                        (end in 0.15 * across..0.55 * across && start in -0.06 * across..0.06 * across)
+                    if (!leftSheet && !rightSheet) continue
+                    fun pixel(a: Int, b: Int): Int = if (horizontal) a * sw + b else b * sw + a
+                    val contrasts = ArrayList<Double>()
+                    for (i in 0 until 80) {
+                        val b = ((0.08 + 0.84 * i / 79.0) * (along - 1)).roundToInt()
+                        val a = (a0 + (b - b0) * da / db).roundToInt()
+                        if (a !in 7 until across - 7) continue
+                        val before = pixel(a - 6, b)
+                        val after = pixel(a + 6, b)
+                        val paper = listOf(before, after).all { index ->
+                            (colors[index * 3 + 1].toInt() and 255) < 100 &&
+                                (colors[index * 3 + 2].toInt() and 255) > 120
+                        }
+                        val ridge = (-1..1).maxOf { d -> pixels[pixel(a + d, b)].toInt() and 255 }
+                        val background = max(pixels[before].toInt() and 255, pixels[after].toInt() and 255).toDouble()
+                        contrasts.add(if (paper) ridge - background else 0.0)
+                    }
+                    if (contrasts.size < 60 || contrasts.count { it > 3.0 } < 0.75 * contrasts.size) continue
+                    val contrast = contrasts.sorted()[contrasts.size / 2]
+                    if (contrast < 18.0 || contrast <= bestContrast) continue
+                    val first = start.coerceIn(0.0, across - 1.0)
+                    val last = end.coerceIn(0.0, across - 1.0)
+                    val points = if (leftSheet) listOf(
+                        0.0 to 0.0, first to 0.0, last to along - 1.0, 0.0 to along - 1.0,
+                    ) else listOf(
+                        first to 0.0, across - 1.0 to 0.0, across - 1.0 to along - 1.0, last to along - 1.0,
+                    )
+                    val q = orderCorners(if (horizontal) points.map { it.second to it.first } else points)
+                    if (polyArea(q) < 0.65 * sw * sh) continue
+                    winner = q
+                    bestContrast = contrast
+                }
+            }
+        } finally {
+            lines.release()
+        }
+        return winner
     }
 
     /** A frame-filling neutral sheet with printing beyond an interior latch. */

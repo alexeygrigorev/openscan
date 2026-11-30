@@ -50,6 +50,45 @@ class ScanPipelineBoundaryInstrumentedTest {
         }
     }
 
+    @Test
+    fun clippedSpreadFollowsBrightSpineInPortraitAndLandscape() {
+        val image = spreadFixture(brightSpine = true)
+        val turned = Bitmap.createBitmap(image, 0, 0, image.width, image.height,
+            android.graphics.Matrix().apply { postRotate(90f) }, true)
+        try {
+            assertCorners(image, floatArrayOf(0f, 0f, 700f, 0f, 999f, 1399f, 0f, 1399f))
+            assertCorners(turned, floatArrayOf(0f, 0f, 1399f, 0f, 1399f, 700f, 0f, 999f))
+        } finally {
+            image.recycle()
+            turned.recycle()
+        }
+    }
+
+    @Test
+    fun diagonalPrintedRuleDoesNotSplitANeutralSheet() {
+        val image = spreadFixture(brightSpine = false)
+        try {
+            assertCorners(image, floatArrayOf(0f, 0f, 999f, 0f, 999f, 1399f, 0f, 1399f))
+        } finally {
+            image.recycle()
+        }
+    }
+
+    private fun spreadFixture(brightSpine: Boolean): Bitmap {
+        val image = Bitmap.createBitmap(1000, 1400, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(image)
+        canvas.drawColor(if (brightSpine) Color.rgb(165, 200, 230) else Color.rgb(239, 229, 225))
+        val paint = Paint().apply { color = Color.rgb(45, 55, 65); strokeWidth = 3f }
+        for (y in 150..1150 step 80) {
+            canvas.drawLine(80f, y.toFloat(), 600f, y.toFloat(), paint)
+            canvas.drawLine(900f, y.toFloat(), 980f, y.toFloat(), paint)
+        }
+        paint.color = if (brightSpine) Color.WHITE else Color.BLACK
+        paint.strokeWidth = 7f
+        canvas.drawLine(700f, 0f, 999f, 1399f, paint)
+        return image
+    }
+
     private fun assertCorners(image: Bitmap, expected: FloatArray) {
         val quad = ScanPipeline.detectQuad(image)
         assertNotNull("document quad", quad)

@@ -119,3 +119,11 @@ The private hand-label receipt includes source SHA256 hashes and page order.
 Labels use visible image-boundary intersections where the paper continues
 outside the uploaded frame. Cropping cannot reconstruct content already
 missing from a source image. Cleaned outputs are never used as eval inputs.
+
+November 30 detector gate (`nov30-before` → `nov30-after`): 54/55 → 55/55
+within the per-corner 1% diagonal tolerance; mean corner error 0.367% →
+0.273%; worst mean case error 5.234% → 0.610%. The spread case improved from
+5.234% to 0.086%. Every other case's measured error is unchanged, including
+all 51 pre-existing gold cases. Both runs produced 55 usable quads.
+The private emulator benchmark took 31.8 s before and 39.8 s after; the extra
+full-span spine search adds work and does not claim a speed improvement.
