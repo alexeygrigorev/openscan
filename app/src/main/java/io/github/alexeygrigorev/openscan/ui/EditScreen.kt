@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.RotateRight
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
@@ -97,9 +98,51 @@ class EditViewModel(
         }
     }
 
+    val cornerSource = MutableStateFlow<DocumentsRepository.CornerEditSource?>(null)
+    val cornerError = MutableStateFlow<String?>(null)
+
+    fun editCorners() {
+        if (busy.value || redetecting.value) return
+        busy.value = true
+        cornerError.value = null
+        viewModelScope.launch {
+            try {
+                cornerSource.value = repository.loadCornerEditor(pageId)
+            } catch (e: Exception) {
+                cornerError.value = e.message ?: "Cannot open corner editor"
+            } finally {
+                busy.value = false
+            }
+        }
+    }
+
+    fun closeCorners() {
+        if (busy.value) return
+        cornerSource.value = null
+        cornerError.value = null
+    }
+
+    fun applyCorners(quad: FloatArray) {
+        val source = cornerSource.value ?: return
+        if (busy.value) return
+        busy.value = true
+        viewModelScope.launch {
+            try {
+                repository.applyManualCorners(pageId, quad, source.bitmap.width, source.bitmap.height)
+                page.value = repository.getPage(pageId)
+                cornerSource.value = null
+                cornerError.value = null
+            } catch (e: Exception) {
+                cornerError.value = e.message ?: "Cannot save corners"
+            } finally {
+                busy.value = false
+            }
+        }
+    }
+
     /** Bakes a 90° clockwise rotation into the stored JPEG, then reloads. */
     fun rotate() {
-        if (busy.value) return
+        if (busy.value || redetecting.value) return
         busy.value = true
         viewModelScope.launch {
             page.value?.let { repository.rotatePage(it) }
@@ -164,6 +207,8 @@ class EditViewModel(
 fun EditScreen(viewModel: EditViewModel, onBack: () -> Unit) {
     val page by viewModel.page.collectAsState()
     val busy by viewModel.busy.collectAsState()
+    val cornerSource by viewModel.cornerSource.collectAsState()
+    val cornerError by viewModel.cornerError.collectAsState()
     val ocrText by viewModel.ocrText.collectAsState()
     val docFilter by viewModel.documentFilter.collectAsState()
     val appDefault by viewModel.appFilterDefault.collectAsState()
@@ -187,10 +232,13 @@ fun EditScreen(viewModel: EditViewModel, onBack: () -> Unit) {
                     IconButton(onClick = { filterPickerOpen = true }) {
                         Icon(Icons.Filled.Tune, contentDescription = "Enhancement: ${effective.title}")
                     }
+                    IconButton(onClick = { viewModel.editCorners() }, enabled = !busy && !redetecting && page != null) {
+                        Icon(Icons.Filled.Crop, contentDescription = "Edit corners")
+                    }
                     IconButton(onClick = { viewModel.redetect() }, enabled = !busy && !redetecting) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Re-detect corners")
                     }
-                    IconButton(onClick = { viewModel.rotate() }, enabled = !busy) {
+                    IconButton(onClick = { viewModel.rotate() }, enabled = !busy && !redetecting) {
                         Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Rotate 90 degrees")
                     }
                     IconButton(onClick = { confirmingDelete = true }) {
@@ -241,6 +289,18 @@ fun EditScreen(viewModel: EditViewModel, onBack: () -> Unit) {
                 }
             }
         }
+    }
+
+    cornerSource?.let { source ->
+        CornerEditor(source, busy, cornerError, viewModel::closeCorners, viewModel::applyCorners)
+    }
+    if (cornerSource == null && cornerError != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::closeCorners,
+            title = { Text("Cannot edit corners") },
+            text = { Text(cornerError.orEmpty()) },
+            confirmButton = { TextButton(onClick = viewModel::closeCorners) { Text("OK") } },
+        )
     }
 
     if (filterPickerOpen) {
