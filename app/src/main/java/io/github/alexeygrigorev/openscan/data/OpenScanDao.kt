@@ -80,6 +80,15 @@ interface OpenScanDao {
         height: Int?,
     )
 
+    /** Publish a crop and its source-space geometry together. */
+    @Transaction
+    suspend fun saveCrop(id: Long, path: String, auto: String?, refined: String?, user: String?,
+                         schema: Int?, width: Int, height: Int, needsCheck: Boolean) {
+        setPageCorners(id, auto, refined, user, schema, width, height)
+        setPageFile(id, path)
+        setNeedsCheck(id, needsCheck)
+    }
+
     @Query("UPDATE pages SET scanFilter = :filter WHERE id = :id")
     suspend fun setPageFilter(id: Long, filter: String?)
 
