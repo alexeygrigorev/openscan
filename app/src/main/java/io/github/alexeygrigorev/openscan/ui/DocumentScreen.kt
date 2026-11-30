@@ -30,9 +30,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -601,8 +599,6 @@ fun DocumentScreen(
                             onClick = { onEditPage(page.id) },
                             onMoveUp = { viewModel.movePage(page, -1) },
                             onMoveDown = { viewModel.movePage(page, +1) },
-                            onOcr = { viewModel.recognizeText(page) },
-                            onRotate = { viewModel.rotatePage(page) },
                             onDelete = { deletingPage = page },
                         )
                     }
@@ -765,8 +761,6 @@ private fun PageRow(
     onClick: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
-    onOcr: () -> Unit,
-    onRotate: () -> Unit,
     onDelete: () -> Unit,
 ) {
     ListItem(
@@ -804,18 +798,6 @@ private fun PageRow(
                 }
             } else {
                 Row {
-                    IconButton(onClick = onOcr) {
-                        Icon(
-                            Icons.Filled.TextFields,
-                            contentDescription = formatPageActionDescription("Recognize text on", page.position, totalPages),
-                        )
-                    }
-                    IconButton(onClick = onRotate) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.RotateRight,
-                            contentDescription = formatPageActionDescription("Rotate", page.position, totalPages),
-                        )
-                    }
                     IconButton(onClick = onDelete) {
                         Icon(
                             Icons.Filled.Delete,

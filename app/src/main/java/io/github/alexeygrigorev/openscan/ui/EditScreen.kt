@@ -13,7 +13,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -193,9 +192,6 @@ fun EditScreen(viewModel: EditViewModel, onBack: () -> Unit) {
                     }
                     IconButton(onClick = { viewModel.rotate() }, enabled = !busy) {
                         Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Rotate 90 degrees")
-                    }
-                    IconButton(onClick = { viewModel.recognizeText() }) {
-                        Icon(Icons.Filled.TextFields, contentDescription = "Recognize text")
                     }
                     IconButton(onClick = { confirmingDelete = true }) {
                         Icon(Icons.Filled.Delete, contentDescription = "Delete page")
