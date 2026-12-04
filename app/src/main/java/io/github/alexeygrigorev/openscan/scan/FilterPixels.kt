@@ -15,7 +15,7 @@ import kotlin.math.roundToInt
  *   estimate, color-preserving per-channel) + uniform contrast stretch +
  *   mild 3×3 unsharp mask on luminance (item 10). White background, crisp
  *   dark text; stamps stay readable because hue is never touched.
- * - BLACK_WHITE: same normalization, then a fixed threshold.
+ * - BLACK_WHITE: robust local paper estimate, with an adaptive ink cutoff.
  * - GRAYSCALE: luminance only.
  * - ORIGINAL: untouched.
  */
@@ -26,9 +26,6 @@ object FilterPixels {
 
     /** Max gain applied by normalization (avoids blowing out dark scenes). */
     const val MAX_GAIN = 3.2f
-
-    /** Fixed threshold for BLACK_WHITE after normalization. */
-    const val BW_THRESHOLD = 150
 
     /** Unsharp amount for DOCUMENT (fraction of the local-contrast delta). */
     const val UNSHARP_AMOUNT = 0.35f
@@ -46,14 +43,89 @@ object FilterPixels {
         }
 
     /**
-     * Adaptive black-and-white: normalize illumination, then threshold.
-     * Output pixels are pure black or white (opaque).
+     * Estimate the local paper level using an upper percentile so thin text
+     * does not pull the background down. Texture controls the automatic
+     * cutoff; [intensity] offsets it, with higher values keeping fainter ink.
      */
-    fun applyBlackWhite(pixels: IntArray, width: Int, height: Int): IntArray {
-        val normalized = normalize(pixels, width, height)
-        return IntArray(pixels.size) { i ->
-            if (luminance(normalized[i]) > BW_THRESHOLD) -1 else -0x1000000
+    fun applyBlackWhite(pixels: IntArray, width: Int, height: Int, intensity: Int = 50): IntArray {
+        require(width > 0 && height > 0 && pixels.size == width * height)
+        val gray = ByteArray(pixels.size) { luminance(pixels[it]).toByte() }
+        val step = (max(width, height) / 28).coerceAtLeast(8)
+        val cols = (width + step - 1) / step
+        val rows = (height + step - 1) / step
+        val paper = FloatArray(cols * rows)
+        val cutoff = FloatArray(cols * rows)
+        val hist = IntArray(256)
+        val adjustment = (intensity.coerceIn(0, 100) - 50) * 0.30f
+        for (row in 0 until rows) {
+            for (col in 0 until cols) {
+                val x0 = max(0, col * step - step / 2)
+                val y0 = max(0, row * step - step / 2)
+                val x1 = min(width, (col + 1) * step + step / 2)
+                val y1 = min(height, (row + 1) * step + step / 2)
+                hist.fill(0)
+                for (y in y0 until y1) {
+                    for (x in x0 until x1) hist[gray[y * width + x].toInt() and 255]++
+                }
+                val count = (x1 - x0) * (y1 - y0)
+                val bright = percentile(hist, count, 84)
+                val usual = percentile(hist, count, 58)
+                val i = row * cols + col
+                paper[i] = bright.toFloat()
+                val texture = (bright - usual).coerceAtMost(48)
+                cutoff[i] = (max(12f, bright * 0.095f) + texture * 0.56f - adjustment)
+                    .coerceAtLeast(7f)
+            }
         }
+
+        // Separate strong ink from borderline marks before suppressing
+        // isolated weak specks. Strong, small glyphs such as decimal points
+        // are preserved even when they have no adjacent text.
+        val ink = ByteArray(gray.size)
+        for (y in 0 until height) {
+            val gy = (y + 0.5f) / step - 0.5f
+            for (x in 0 until width) {
+                val gx = (x + 0.5f) / step - 0.5f
+                val i = y * width + x
+                val background = bilinear(paper, cols, rows, gx, gy)
+                val threshold = bilinear(cutoff, cols, rows, gx, gy)
+                val darkness = background - (gray[i].toInt() and 255)
+                ink[i] = when {
+                    darkness >= threshold + 12 -> 2
+                    darkness >= threshold -> 1
+                    else -> 0
+                }
+            }
+        }
+        return IntArray(ink.size) { i ->
+            when (ink[i].toInt()) {
+                2 -> -0x1000000
+                1 -> if (hasInkNeighbor(ink, width, height, i)) -0x1000000 else -1
+                else -> -1
+            }
+        }
+    }
+
+    private fun percentile(histogram: IntArray, count: Int, percent: Int): Int {
+        val target = (count * percent + 99) / 100
+        var accumulated = 0
+        for (i in histogram.indices) {
+            accumulated += histogram[i]
+            if (accumulated >= target) return i
+        }
+        return histogram.lastIndex
+    }
+
+    private fun hasInkNeighbor(ink: ByteArray, width: Int, height: Int, i: Int): Boolean {
+        val x = i % width
+        val y = i / width
+        for (ny in max(0, y - 1)..min(height - 1, y + 1)) {
+            for (nx in max(0, x - 1)..min(width - 1, x + 1)) {
+                val neighbor = ny * width + nx
+                if (neighbor != i && ink[neighbor] > 0) return true
+            }
+        }
+        return false
     }
 
     /**

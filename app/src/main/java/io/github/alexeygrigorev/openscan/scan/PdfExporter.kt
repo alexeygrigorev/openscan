@@ -48,12 +48,18 @@ object PdfExporter {
      * the original page — export never crashes on enhancement.
      */
     fun exportPdf(pageFiles: List<File>, filters: List<ScanFilter>, out: OutputStream) {
+        val sources = pageFiles.mapIndexed { index, file ->
+            file to ScanEnhancement(filters.getOrElse(index) { ScanFilter.ORIGINAL })
+        }
+        exportEnhancedPdf(sources, out)
+    }
+
+    fun exportEnhancedPdf(sources: List<Pair<File, ScanEnhancement>>, out: OutputStream) {
         val document = PdfDocument()
         try {
-            pageFiles.forEachIndexed { index, file ->
+            sources.forEachIndexed { index, (file, filter) ->
                 val decoded = Images.decodeScaled(file, maxDim = PDF_MAX_DIM) ?: return@forEachIndexed
-                val filter = filters.getOrElse(index) { ScanFilter.ORIGINAL }
-                val bitmap = if (filter == ScanFilter.ORIGINAL) {
+                val bitmap = if (filter.filter == ScanFilter.ORIGINAL) {
                     decoded
                 } else {
                     ScanFilters.apply(decoded, filter)?.also { decoded.recycle() } ?: decoded

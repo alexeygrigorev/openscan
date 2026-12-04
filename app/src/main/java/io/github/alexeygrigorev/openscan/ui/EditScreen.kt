@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,12 +23,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -47,10 +50,13 @@ import io.github.alexeygrigorev.openscan.data.PageEntity
 import io.github.alexeygrigorev.openscan.data.SettingsRepository
 import io.github.alexeygrigorev.openscan.scan.Images
 import io.github.alexeygrigorev.openscan.scan.PageOcr
+import io.github.alexeygrigorev.openscan.scan.ScanEnhancement
 import io.github.alexeygrigorev.openscan.scan.ScanFilter
 import io.github.alexeygrigorev.openscan.scan.ScanFilters
 import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -171,10 +177,10 @@ class EditViewModel(
     }
 
     /** Per-page enhancement override (item 6); also remembered as default. */
-    fun setPageFilter(filterId: String?) {
+    fun setPageFilter(filterId: String?, rememberDefault: Boolean = true) {
         viewModelScope.launch {
             repository.setPageFilter(pageId, filterId)
-            if (filterId != null) settings.setFilterDefault(filterId)
+            if (rememberDefault && filterId != null) settings.setFilterDefault(filterId)
             page.value = repository.getPage(pageId)
         }
     }
@@ -217,7 +223,10 @@ fun EditScreen(viewModel: EditViewModel, onBack: () -> Unit) {
     val redetectError by viewModel.redetectError.collectAsState()
     var confirmingDelete by remember { mutableStateOf(false) }
     var filterPickerOpen by remember { mutableStateOf(false) }
-    val effective = ScanFilter.effective(page?.filter, docFilter, appDefault)
+    val effective = ScanEnhancement.effective(page?.filter, docFilter, appDefault)
+    var intensity by remember(page?.id, effective) { mutableFloatStateOf(effective.intensity.toFloat()) }
+    val preview = effective.copy(intensity = intensity.roundToInt())
+    val blackWhite = effective.filter == ScanFilter.BLACK_WHITE
 
     Scaffold(
         topBar = {
@@ -283,8 +292,35 @@ fun EditScreen(viewModel: EditViewModel, onBack: () -> Unit) {
                 } else {
                     PageCanvas(
                         filePath = current.filePath,
-                        filter = effective,
+                        enhancement = preview,
                         modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            if (blackWhite && current != null) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Black & white intensity",
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (preview.intensity == ScanEnhancement.AUTO_INTENSITY) {
+                            Text("Auto", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            TextButton(onClick = {
+                                intensity = ScanEnhancement.AUTO_INTENSITY.toFloat()
+                                viewModel.setPageFilter(ScanFilter.BLACK_WHITE.id, rememberDefault = false)
+                            }) { Text("Reset to auto") }
+                        }
+                    }
+                    Slider(
+                        value = intensity,
+                        onValueChange = { intensity = it },
+                        onValueChangeFinished = {
+                            if (preview != effective) viewModel.setPageFilter(preview.id, rememberDefault = false)
+                        },
+                        valueRange = 0f..100f,
                     )
                 }
             }
@@ -386,15 +422,16 @@ fun EditScreen(viewModel: EditViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-private fun PageCanvas(filePath: String, filter: ScanFilter, modifier: Modifier = Modifier) {
+private fun PageCanvas(filePath: String, enhancement: ScanEnhancement, modifier: Modifier = Modifier) {
     // Re-decodes whenever the file path or filter changes.
-    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = filePath, key2 = filter) {
+    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = filePath, key2 = enhancement) {
+        delay(80) // Coalesce nearby slider updates before decoding the page.
         value = withContext(Dispatchers.IO) {
             val decoded = Images.decodeScaled(File(filePath), maxDim = 2048) ?: return@withContext null
-            if (filter == ScanFilter.ORIGINAL) {
+            if (enhancement.filter == ScanFilter.ORIGINAL) {
                 decoded
             } else {
-                ScanFilters.apply(decoded, filter)?.also { decoded.recycle() } ?: decoded
+                ScanFilters.apply(decoded, enhancement)?.also { decoded.recycle() } ?: decoded
             }
         }
     }

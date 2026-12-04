@@ -70,6 +70,31 @@ class FilterPixelsTest {
     }
 
     @Test
+    fun `black and white removes faint paper specks but keeps small strong marks`() {
+        val w = 64
+        val h = 48
+        val pixels = solid(w, h, gray(190))
+        val weakSpeck = 8 * w + 8
+        val strongMark = 35 * w + 35
+        pixels[weakSpeck] = gray(169)
+        pixels[strongMark] = gray(90)
+        val out = FilterPixels.applyBlackWhite(pixels, w, h)
+        assertEquals(-1, out[weakSpeck])
+        assertEquals(-0x1000000, out[strongMark])
+    }
+
+    @Test
+    fun `stronger intensity retains faint adjacent ink`() {
+        val w = 64
+        val h = 48
+        val pixels = solid(w, h, gray(190))
+        val ink = 24 * w + 20
+        repeat(12) { pixels[ink + it] = gray(166) }
+        assertEquals(-1, FilterPixels.applyBlackWhite(pixels, w, h, intensity = 0)[ink])
+        assertEquals(-0x1000000, FilterPixels.applyBlackWhite(pixels, w, h, intensity = 100)[ink])
+    }
+
+    @Test
     fun `uniform field does not explode`() {
         val flat = solid(30, 30, gray(180))
         val doc = FilterPixels.applyDocument(flat, 30, 30)

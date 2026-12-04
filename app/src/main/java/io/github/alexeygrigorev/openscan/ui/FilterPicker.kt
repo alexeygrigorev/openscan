@@ -45,7 +45,7 @@ fun FilterPickerDialog(
                     FilterRow(
                         title = filter.title,
                         subtitle = if (filter == ScanFilter.DEFAULT) "Recommended" else null,
-                        selected = selectedId == filter.id,
+                        selected = selectedId != null && ScanFilter.fromId(selectedId) == filter,
                         onClick = { onPick(filter.id) },
                     )
                 }

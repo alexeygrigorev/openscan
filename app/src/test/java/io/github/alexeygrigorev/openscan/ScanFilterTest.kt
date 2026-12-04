@@ -1,5 +1,6 @@
 package io.github.alexeygrigorev.openscan
 
+import io.github.alexeygrigorev.openscan.scan.ScanEnhancement
 import io.github.alexeygrigorev.openscan.scan.ScanFilter
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -56,5 +57,13 @@ class ScanFilterTest {
             ScanFilter.GRAYSCALE,
             ScanFilter.effective("sepia", null, "gray"),
         )
+    }
+    @Test
+    fun `tuned black and white overrides only lower priority defaults`() {
+        val tuned = ScanEnhancement(ScanFilter.BLACK_WHITE, 75)
+        assertEquals(tuned, ScanEnhancement.fromId(tuned.id))
+        assertEquals(tuned, ScanEnhancement.effective("bw:75", "gray", "document"))
+        assertEquals(ScanEnhancement(ScanFilter.GRAYSCALE), ScanEnhancement.effective("bw:101", "gray", "document"))
+        assertEquals(ScanEnhancement(ScanFilter.BLACK_WHITE), ScanEnhancement.fromId("bw"))
     }
 }

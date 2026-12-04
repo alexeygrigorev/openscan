@@ -79,6 +79,7 @@ import io.github.alexeygrigorev.openscan.scan.JpegExporter
 import io.github.alexeygrigorev.openscan.scan.PageCorners
 import io.github.alexeygrigorev.openscan.scan.PageOcr
 import io.github.alexeygrigorev.openscan.scan.PdfExporter
+import io.github.alexeygrigorev.openscan.scan.ScanEnhancement
 import io.github.alexeygrigorev.openscan.scan.ScanFilter
 import io.github.alexeygrigorev.openscan.scan.ScanFilters
 import io.github.alexeygrigorev.openscan.util.formatBatchImportSummary
@@ -195,15 +196,6 @@ class DocumentViewModel(
         notice.value = null
     }
 
-    /** Effective enhancement filter for every page (item 6). */
-    suspend fun effectiveFilters(): List<ScanFilter> {
-        val doc = repository.getDocument(documentId)
-        val default = settings.filterDefault.first()
-        return repository.getPages(documentId).map { page ->
-            ScanFilter.effective(page.filter, doc?.filter, default)
-        }
-    }
-
     /** Renders every page into one enhanced PDF, then offers the actions. */
     fun exportPdf() {
         if (exporting.value) return
@@ -212,11 +204,15 @@ class DocumentViewModel(
         viewModelScope.launch {
             try {
                 val title = document.value?.title ?: DocumentsRepository.defaultTitle()
-                val pageFiles = collectPageFiles()
-                val filters = effectiveFilters()
+                val doc = repository.getDocument(documentId)
+                val default = settings.filterDefault.first()
+                val sources = repository.getPages(documentId)
+                    .map { File(it.filePath) to ScanEnhancement.effective(it.filter, doc?.filter, default) }
+                    .filter { (file, _) -> file.exists() }
+                    .ifEmpty { error("No pages to export") }
                 val out = files.sharedPdfFile(title)
                 withContext(Dispatchers.IO) {
-                    FileOutputStream(out).use { stream -> PdfExporter.exportPdf(pageFiles, filters, stream) }
+                    FileOutputStream(out).use { stream -> PdfExporter.exportEnhancedPdf(sources, stream) }
                 }
                 exportReady.value = out
             } catch (t: Throwable) {
@@ -323,7 +319,7 @@ class DocumentViewModel(
                 refinedCorners = PageCorners.decode(page.refinedCorners),
                 userCorners = PageCorners.decode(page.userCorners),
                 cornerSchema = page.cornerSchema,
-                filterId = ScanFilter.effective(page.filter, doc?.filter, default).id,
+                filterId = ScanEnhancement.effective(page.filter, doc?.filter, default).id,
             )
         }
         val out = File(
@@ -592,7 +588,7 @@ fun DocumentScreen(
                         PageRow(
                             page = page,
                             totalPages = pages.size,
-                            filter = ScanFilter.effective(page.filter, document?.filter, appFilterDefault),
+                            filter = ScanEnhancement.effective(page.filter, document?.filter, appFilterDefault),
                             reordering = reordering,
                             canMoveUp = index > 0,
                             canMoveDown = index < pages.lastIndex,
@@ -754,7 +750,7 @@ fun DocumentScreen(
 private fun PageRow(
     page: PageEntity,
     totalPages: Int,
-    filter: ScanFilter,
+    filter: ScanEnhancement,
     reordering: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
@@ -813,7 +809,7 @@ private fun PageRow(
 @Composable
 private fun PageThumbnail(
     filePath: String,
-    filter: ScanFilter,
+    filter: ScanEnhancement,
     showCheck: Boolean,
     pagePosition: Int,
     totalPages: Int,
@@ -822,7 +818,7 @@ private fun PageThumbnail(
     val bitmap by produceState<Bitmap?>(initialValue = null, key1 = filePath, key2 = filter) {
         value = withContext(Dispatchers.IO) {
             val decoded = Images.decodeScaled(File(filePath), maxDim = 512) ?: return@withContext null
-            if (filter == ScanFilter.ORIGINAL) {
+            if (filter.filter == ScanFilter.ORIGINAL) {
                 decoded
             } else {
                 ScanFilters.apply(decoded, filter)?.also { decoded.recycle() } ?: decoded

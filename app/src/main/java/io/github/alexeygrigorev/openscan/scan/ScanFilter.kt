@@ -15,20 +15,38 @@ enum class ScanFilter(val id: String, val title: String) {
         val DEFAULT = DOCUMENT
 
         /** Resolves a stored id, falling back to [DEFAULT] for null/unknown. */
-        fun fromId(id: String?): ScanFilter =
-            entries.firstOrNull { it.id == id } ?: DEFAULT
+        fun fromId(id: String?): ScanFilter = ScanEnhancement.fromId(id).filter
 
-        /**
-         * Effective filter for a page: the page override wins, then the
-         * document filter, then the app default from settings.
-         */
         fun effective(pageFilter: String?, documentFilter: String?, appDefault: String?): ScanFilter =
-            when {
-                !pageFilter.isNullOrBlank() && entries.any { it.id == pageFilter } ->
-                    fromId(pageFilter)
-                !documentFilter.isNullOrBlank() && entries.any { it.id == documentFilter } ->
-                    fromId(documentFilter)
-                else -> fromId(appDefault)
-            }
+            ScanEnhancement.effective(pageFilter, documentFilter, appDefault).filter
+    }
+}
+
+/** A tuned B&W selection fits in the existing stable filter ID column. */
+data class ScanEnhancement(val filter: ScanFilter, val intensity: Int = AUTO_INTENSITY) {
+    val title get() = filter.title
+    val id get() = if (filter == ScanFilter.BLACK_WHITE && intensity != AUTO_INTENSITY) {
+        "${filter.id}:$intensity"
+    } else {
+        filter.id
+    }
+
+    companion object {
+        const val AUTO_INTENSITY = 50
+        private val default = ScanEnhancement(ScanFilter.DEFAULT)
+
+        fun fromId(id: String?): ScanEnhancement = parse(id) ?: default
+
+        fun effective(pageFilter: String?, documentFilter: String?, appDefault: String?): ScanEnhancement =
+            parse(pageFilter) ?: parse(documentFilter) ?: fromId(appDefault)
+
+        private fun parse(id: String?): ScanEnhancement? {
+            val filter = ScanFilter.entries.firstOrNull { it.id == id }
+            if (filter != null) return ScanEnhancement(filter)
+            val prefix = "${ScanFilter.BLACK_WHITE.id}:"
+            if (id == null || !id.startsWith(prefix)) return null
+            val intensity = id.removePrefix(prefix).toIntOrNull()?.takeIf { it in 0..100 } ?: return null
+            return ScanEnhancement(ScanFilter.BLACK_WHITE, intensity)
+        }
     }
 }
