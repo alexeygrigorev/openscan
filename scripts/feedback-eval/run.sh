@@ -150,7 +150,9 @@ echo "== benchmark"
 
 echo "== pulling to $OUT"
 rm -rf "$OUT"; mkdir -p "$OUT"
-"$ADB" -s "$DEVICE" pull "/data/data/$PKG/files/eval" "$OUT/" | tail -1
+# Use the debug app's UID for its private files; stock emulators do not
+# grant the ADB shell direct access to /data/data.
+"$ADB" -s "$DEVICE" exec-out run-as "$PKG" tar -C files -cf - eval | tar -xf - -C "$OUT"
 if [ -d "$OUT/eval" ]; then mv "$OUT"/eval/* "$OUT/"; rmdir "$OUT/eval"; fi
 
 echo "== scores"
