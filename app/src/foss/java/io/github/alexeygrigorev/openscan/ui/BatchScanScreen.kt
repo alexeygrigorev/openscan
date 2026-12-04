@@ -32,8 +32,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -337,7 +339,9 @@ private fun BatchCapturePhase(
             Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.55f)))
         }
 
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
+        ) {
             // Top controls.
             Row(
                 modifier = Modifier
@@ -368,6 +372,7 @@ private fun BatchCapturePhase(
 
             // Status chip: with auto-capture off the outline is only a hint.
             val status = when {
+                savingCapture -> "Saving photo…"
                 !autoOn && (det == null || det.quad == null) -> "Looking for a document…"
                 !autoOn -> "Tap Take photo to capture"
                 det == null || det.quad == null -> "Looking for a document…"
