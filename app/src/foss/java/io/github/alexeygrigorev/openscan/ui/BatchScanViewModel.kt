@@ -23,11 +23,14 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -95,6 +98,7 @@ class BatchScanViewModel(
     val phase = MutableStateFlow(Phase.CAPTURE)
     val pages = MutableStateFlow<List<CapturedPage>>(emptyList())
     val pageCount = MutableStateFlow(0)
+    val savingCapture = MutableStateFlow(false)
     val detection = MutableStateFlow<FrameDetection?>(null)
 
     /** Bumped once per captured page: the UI flashes and buzzes on change. */
@@ -113,17 +117,13 @@ class BatchScanViewModel(
     /** Set by the UI: fires the camera's ImageCapture use case. */
     var captureShutter: (() -> Unit)? = null
 
-    /**
-     * Set by the UI: runs autofocus metering, then invokes the given
-     * shoot block (item 10). Unset (tests, previews) shoots immediately.
-     */
-    var focusAndShoot: ((shoot: () -> Unit) -> Unit)? = null
-
     /** The Settings auto-capture toggle (item 9) for the hint/status UI. */
     val autoCaptureEnabled: Flow<Boolean> = settings.autoCaptureEnabled
 
     private val batchDir: File = File(context.cacheDir, "batch-capture").apply { mkdirs() }
     private var nextId = 1L
+    private var refinementJob: Job? = null
+    private val pendingRefinement = mutableSetOf<Long>()
 
     // --- capture trigger state (detect thread + main) ---
 
@@ -141,7 +141,7 @@ class BatchScanViewModel(
     private var lastCapturedQuad: FloatArray? = null
     private var lastCapturedFrame: Pair<Int, Int>? = null
 
-    private val thumbCache = object : LruCache<Long, ImageBitmap>(64) {}
+    private val thumbCache = LruCache<Pair<Long, Int>, ImageBitmap>(64)
 
     // Cheap gate the analyzer consults before decoding a frame at all.
     fun wantsFrame(nowElapsed: Long = SystemClock.elapsedRealtime()): Boolean =
@@ -155,7 +155,10 @@ class BatchScanViewModel(
      */
     fun onAnalysisFrame(bitmap: Bitmap, nowElapsed: Long = SystemClock.elapsedRealtime()) {
         lastAnalysisAt = nowElapsed
-        if (!analyzing.compareAndSet(false, true)) return
+        if (!analyzing.compareAndSet(false, true)) {
+            bitmap.recycle()
+            return
+        }
         viewModelScope.launch(detectContext) {
             try {
                 val quad = runCatching { ScanPipeline.detectQuad(bitmap) }.getOrNull()
@@ -180,7 +183,7 @@ class BatchScanViewModel(
                 if (autoOn && stableEnough && cooldownOver && sceneChanged &&
                     pages.value.size < AUTO_CAPTURE_MAX_PAGES
                 ) {
-                    requestCapture()
+                    withContext(Dispatchers.Main.immediate) { requestCapture() }
                 }
             } finally {
                 bitmap.recycle()
@@ -199,46 +202,63 @@ class BatchScanViewModel(
             return
         }
         lastCaptureAt = SystemClock.elapsedRealtime()
-        val shoot = { captureShutter?.invoke() ?: capturing.set(false) }
-        // Focus lock first (item 10); without a UI hook shoot immediately.
+        val shoot = captureShutter
+        if (shoot == null) {
+            capturing.set(false)
+            return
+        }
+        savingCapture.value = true
         try {
-            focusAndShoot?.invoke(shoot) ?: shoot()
-        } catch (_: Throwable) {
             shoot()
+        } catch (e: Exception) {
+            onCaptureFailed(e)
         }
     }
 
-    /** Full-res upright still from ImageCapture; refined on the detect thread. */
+    /** Signals the exposure before conversion or disk work. */
+    fun onExposure() {
+        snapTick.update { it + 1 }
+    }
+
+    /** Commits the still first. Full-resolution detection starts in review. */
     fun onStillCaptured(stillFull: Bitmap) {
-        viewModelScope.launch(detectContext) {
+        viewModelScope.launch {
+            val id = nextId++
+            // Take one coherent snapshot from the analysis result.
+            val liveDetection = detection.value
             try {
-                // Bound the stored frame like every other page import.
-                val still = downscaleMax(stillFull, SAVE_MAX_DIM)
-                val live = scaleQuad(lastQuad, lastQuadFrame, still.width, still.height)
-                // Post-capture refinement (item 8b): a slower full-res pass
-                // with plausibility checks; falls back to the live quad.
-                val refined = runCatching { CaptureRefine.refine(still, live) }.getOrNull()
-                val quad = refined?.quad ?: live
-                val file = File(batchDir, "page-${nextId}.jpg")
-                Images.saveJpeg(still, file)
-                pages.value = pages.value + CapturedPage(
-                    id = nextId++,
-                    file = file,
-                    frameWidth = still.width,
-                    frameHeight = still.height,
-                    quad = quad,
-                    autoQuad = live ?: quad,
-                    refinedQuad = refined?.refined,
-                    needsCheck = refined?.needsCheck ?: true,
-                )
+                val page = withContext(Dispatchers.IO) {
+                    val still = downscaleMax(stillFull, SAVE_MAX_DIM)
+                    try {
+                        val live = liveDetection?.let {
+                            scaleQuad(it.quad, it.frameWidth to it.frameHeight, still.width, still.height)
+                        }
+                        val file = File(batchDir, "page-${id}.jpg")
+                        Images.saveJpeg(still, file)
+                        CapturedPage(
+                            id = id,
+                            file = file,
+                            frameWidth = still.width,
+                            frameHeight = still.height,
+                            quad = live,
+                            needsCheck = true,
+                        )
+                    } finally {
+                        still.recycle()
+                    }
+                }
+                pendingRefinement += id
+                pages.value += page
                 pageCount.value = pages.value.size
-                lastCapturedQuad = quad
-                lastCapturedFrame = still.width to still.height
+                lastCapturedQuad = page.quad
+                lastCapturedFrame = page.frameWidth to page.frameHeight
                 lostSinceLastCapture = false
-                snapTick.value += 1
-            } catch (t: Throwable) {
-                error.value = t.message ?: "Could not save the page"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error.value = e.message ?: "Could not save the page"
             } finally {
+                savingCapture.value = false
                 capturing.set(false)
             }
         }
@@ -260,26 +280,54 @@ class BatchScanViewModel(
 
     fun onCaptureFailed(t: Throwable) {
         error.value = t.message ?: "Capture failed"
+        savingCapture.value = false
         capturing.set(false)
     }
 
     // --- phase + review edits ---
 
     fun stop() {
-        if (pages.value.isNotEmpty()) phase.value = Phase.REVIEW
+        if (pages.value.isEmpty() || capturing.get()) return
+        phase.value = Phase.REVIEW
+        if (refinementJob?.isActive == true) return
+        refinementJob = viewModelScope.launch {
+            for (page in pages.value.filter { it.id in pendingRefinement }) {
+                if (phase.value != Phase.REVIEW) break
+                val result = withContext(Dispatchers.Default) {
+                    val bitmap = Images.decodeScaled(page.file, SAVE_MAX_DIM) ?: return@withContext null
+                    try {
+                        runCatching { CaptureRefine.refine(bitmap, page.autoQuad) }.getOrNull()
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+                val stillPending = pendingRefinement.remove(page.id)
+                if (stillPending && result != null && pages.value.any { it.id == page.id && !it.userEdited && it.quad === page.quad }) {
+                    editPage(page.id) {
+                        it.copy(
+                            quad = result.quad ?: it.quad,
+                            refinedQuad = result.refined,
+                            needsCheck = result.needsCheck,
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun resumeCapture() {
+        refinementJob?.cancel()
+        refinementJob = null
         phase.value = Phase.CAPTURE
         lostSinceLastCapture = true
     }
 
     fun deletePage(id: Long) {
         val page = pages.value.firstOrNull { it.id == id } ?: return
+        pendingRefinement -= id
         page.file.delete()
         pages.value = pages.value.filterNot { it.id == id }
         pageCount.value = pages.value.size
-        thumbCache.remove(id)
     }
 
     fun rotatePage(id: Long) = editPage(id) { it.copy(rotation = (it.rotation + 1) % 4) }
@@ -294,17 +342,21 @@ class BatchScanViewModel(
     /** Re-runs the detector on the stored frame (review editor's Auto button). */
     fun autoDetect(id: Long) {
         val page = pages.value.firstOrNull { it.id == id } ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val decoded = Images.decodeScaled(page.file, AUTODETECT_MAX_DIM)
-                ?: return@launch
-            val quad = runCatching { ScanPipeline.detectQuad(decoded) }.getOrNull()
-                ?.let { scaleQuad(it, decoded.width to decoded.height, page.frameWidth, page.frameHeight) }
-            decoded.recycle()
-            if (quad != null) {
-                // A re-detection is a new refined answer, not a user edit;
-                // flag it when it is itself implausible.
+        pendingRefinement -= id
+        viewModelScope.launch {
+            val quad = withContext(Dispatchers.Default) {
+                val decoded = Images.decodeScaled(page.file, AUTODETECT_MAX_DIM)
+                    ?: return@withContext null
+                try {
+                    runCatching { ScanPipeline.detectQuad(decoded) }.getOrNull()
+                        ?.let { scaleQuad(it, decoded.width to decoded.height, page.frameWidth, page.frameHeight) }
+                } finally {
+                    decoded.recycle()
+                }
+            }
+            if (quad != null && pages.value.any { it.id == id && it.version == page.version }) {
                 val flagged = !QuadPlausibility.check(quad, page.frameWidth, page.frameHeight).plausible
-                editPage(id) { it.copy(quad = quad, refinedQuad = quad, needsCheck = flagged) }
+                editPage(id) { it.copy(quad = quad, refinedQuad = quad, needsCheck = flagged, userEdited = false) }
             }
         }
     }
@@ -313,14 +365,14 @@ class BatchScanViewModel(
         pages.value = pages.value.map {
             if (it.id == id) edit(it).let { p -> p.copy(version = p.version + 1) } else it
         }
-        thumbCache.remove(id)
     }
 
     // --- previews ---
 
     /** Warped (and rotated) page preview for the review grid, cached by page version. */
     suspend fun thumbnail(page: CapturedPage): ImageBitmap? {
-        thumbCache.get(page.id)?.let { return it }
+        val key = page.id to page.version
+        thumbCache.get(key)?.let { return it }
         return withContext(Dispatchers.IO) {
             // The review shows the same enhancement the export will embed.
             val filter = io.github.alexeygrigorev.openscan.scan.ScanFilter.fromId(
@@ -333,7 +385,7 @@ class BatchScanViewModel(
                 io.github.alexeygrigorev.openscan.scan.ScanFilters.apply(rendered, filter)
                     ?.also { rendered.recycle() } ?: rendered
             }
-            enhanced.asImageBitmap().also { thumbCache.put(page.id, it) }
+            enhanced.asImageBitmap().also { thumbCache.put(key, it) }
         }
     }
 
@@ -355,6 +407,7 @@ class BatchScanViewModel(
                 val documentId = appendTo
                     ?.takeIf { repository.getDocument(it) != null }
                     ?: repository.createDocument()
+                refinementJob?.join()
                 val list = pages.value
                 var failed = 0
                 // Read once: the original frames move into permanent storage

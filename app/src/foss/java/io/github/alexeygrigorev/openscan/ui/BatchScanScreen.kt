@@ -11,13 +11,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
-import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -26,17 +24,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -74,12 +69,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -87,29 +80,23 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.alexeygrigorev.openscan.OpenScanApp
+import io.github.alexeygrigorev.openscan.scan.ManualCorners
 import io.github.alexeygrigorev.openscan.util.formatPageCount
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
@@ -231,13 +218,14 @@ private fun BatchCapturePhase(
     var torch by remember { mutableStateOf(false) }
     var cameraBroken by remember { mutableStateOf<String?>(null) }
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
+    val stillExecutor = remember { Executors.newSingleThreadExecutor() }
 
     val detection by viewModel.detection.collectAsState()
     val pageCount by viewModel.pageCount.collectAsState()
     val snapTick by viewModel.snapTick.collectAsState()
+    val savingCapture by viewModel.savingCapture.collectAsState()
     val autoOn by viewModel.autoCaptureEnabled.collectAsState(initial = false)
     var flash by remember { mutableStateOf(false) }
-    val focusScope = rememberCoroutineScope()
 
     LaunchedEffect(snapTick) {
         if (snapTick > 0) {
@@ -250,11 +238,13 @@ private fun BatchCapturePhase(
 
     DisposableEffect(Unit) {
         onDispose {
+            viewModel.captureShutter = null
             analyzerExecutor.shutdown()
             camera?.cameraControl?.enableTorch(false)
             runCatching {
                 ProcessCameraProvider.getInstance(context).get().unbindAll()
             }
+            stillExecutor.shutdown()
         }
     }
 
@@ -283,17 +273,22 @@ private fun BatchCapturePhase(
                 .build()
                 .also { it.setAnalyzer(analyzerExecutor, FrameAnalyzer(viewModel)) }
             val imageCapture = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                 .build()
 
             viewModel.captureShutter = {
                 imageCapture.takePicture(
-                    ContextCompat.getMainExecutor(context),
+                    stillExecutor,
                     object : ImageCapture.OnImageCapturedCallback() {
                         override fun onCaptureSuccess(image: ImageProxy) {
-                            val still = image.toUprightBitmap()
-                            image.close()
-                            viewModel.onStillCaptured(still)
+                            viewModel.onExposure()
+                            try {
+                                viewModel.onStillCaptured(image.toUprightBitmap())
+                            } catch (e: Exception) {
+                                viewModel.onCaptureFailed(e)
+                            } finally {
+                                image.close()
+                            }
                         }
 
                         override fun onError(exception: ImageCaptureException) {
@@ -301,31 +296,6 @@ private fun BatchCapturePhase(
                         }
                     },
                 )
-            }
-
-            // Focus lock before every shot (item 10): meter AF+AE on the
-            // document centre, hold still briefly, then fire. Falls through
-            // to an immediate shot when focusing is unavailable.
-            viewModel.focusAndShoot = { shoot ->
-                val cam = camera
-                if (cam == null) {
-                    shoot()
-                } else {
-                    focusScope.launch {
-                        try {
-                            val factory = SurfaceOrientedMeteringPointFactory(1f, 1f)
-                            val action = FocusMeteringAction.Builder(
-                                factory.createPoint(0.5f, 0.5f),
-                                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
-                            ).setAutoCancelDuration(2, java.util.concurrent.TimeUnit.SECONDS)
-                                .build()
-                            cam.cameraControl.startFocusAndMetering(action)
-                            delay(450)
-                        } catch (_: Throwable) {
-                        }
-                        shoot()
-                    }
-                }
             }
 
             camera = provider.bindToLifecycle(
@@ -448,6 +418,7 @@ private fun BatchCapturePhase(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     IconButton(
                         onClick = { viewModel.requestCapture() },
+                        enabled = !savingCapture && camera != null,
                         modifier = Modifier
                             .size(84.dp)
                             .background(Color.White, CircleShape)
@@ -469,7 +440,7 @@ private fun BatchCapturePhase(
                 }
                 Button(
                     onClick = { viewModel.stop() },
-                    enabled = pageCount > 0,
+                    enabled = pageCount > 0 && !savingCapture,
                     modifier = Modifier.size(width = 120.dp, height = 56.dp),
                 ) {
                     Text("Stop")
@@ -682,13 +653,18 @@ private fun PageEditor(
     var frame by remember(page.id) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(page.id) { frame = viewModel.editorFrame(page) }
 
-    // Local working quad in frame coordinates; committed on Done. Re-synced
-    // from the page when its version bumps (Auto re-detect).
-    var quad by remember(page.id) {
-        mutableStateOf(page.quad ?: defaultQuad(page.frameWidth, page.frameHeight))
+    val bmp = frame
+    // Work in the decoded bitmap's own pixel space. Map back only on Done.
+    var quad by remember(page.id, bmp) { mutableStateOf<FloatArray?>(null) }
+    var manuallyChanged by remember(page.id) { mutableStateOf(false) }
+    LaunchedEffect(bmp, page.quad) {
+        if (bmp != null && !manuallyChanged) {
+            quad = page.quad?.let {
+                ManualCorners.scale(it, page.frameWidth, page.frameHeight, bmp.width, bmp.height)
+            }?.takeIf { ManualCorners.valid(it, bmp.width, bmp.height) }
+                ?: defaultQuad(bmp.width, bmp.height)
+        }
     }
-    var dragCorner by remember(page.id) { mutableStateOf(-1) }
-    LaunchedEffect(page.id, page.version) { page.quad?.let { quad = it } }
 
     BackHandler { onDismiss() }
 
@@ -726,9 +702,17 @@ private fun PageEditor(
             ) {
                 Button(
                     onClick = {
-                        viewModel.setQuad(page.id, quad)
-                        onDismiss()
+                        if (bmp != null) {
+                            quad?.let {
+                                viewModel.setQuad(
+                                    page.id,
+                                    ManualCorners.scale(it, bmp.width, bmp.height, page.frameWidth, page.frameHeight),
+                                )
+                            }
+                            onDismiss()
+                        }
                     },
+                    enabled = quad != null,
                     modifier = Modifier.weight(1f),
                 ) { Text("Done") }
                 OutlinedButton(
@@ -741,120 +725,23 @@ private fun PageEditor(
             }
         },
     ) { padding ->
-        val bmp = frame
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .background(Color.Black),
+            modifier = Modifier.fillMaxSize().padding(padding),
             contentAlignment = Alignment.Center,
         ) {
-            if (bmp == null) {
+            val working = quad
+            if (bmp == null || working == null) {
                 CircularProgressIndicator()
             } else {
-                // Magnifier source: zoomed crop around the dragged corner,
-                // recomputed as the corner moves (cheap 260 px crop).
-                val frame = bmp
-                val loupeBitmap = remember(quad, dragCorner, frame) {
-                    if (dragCorner in 0..3) {
-                        cornerLoupe(frame, quad, dragCorner, page.frameWidth, page.frameHeight)
-                    } else {
-                        null
-                    }
-                }
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val (scale, off) = fitTransform(
-                        bmp.width, bmp.height,
-                        constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat(),
-                    )
-                    val density = LocalDensity.current
-                    val imageWidth = with(density) { (bmp.width * scale).toDp() }
-                    val imageHeight = with(density) { (bmp.height * scale).toDp() }
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.FillBounds,
-                        modifier = Modifier
-                            .offset { IntOffset(off.x.roundToInt(), off.y.roundToInt()) }
-                            .size(imageWidth, imageHeight),
-                    )
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(page.id) {
-                                detectDragGestures(
-                                    onDragStart = { pos ->
-                                        dragCorner = nearestCorner(quad, pos, scale, off)
-                                    },
-                                    onDrag = { change, amount ->
-                                        change.consume()
-                                        val corner = dragCorner
-                                        if (corner >= 0) {
-                                            val q = quad.copyOf()
-                                            q[corner * 2] = (q[corner * 2] + amount.x / scale)
-                                                .coerceIn(0f, page.frameWidth.toFloat())
-                                            q[corner * 2 + 1] = (q[corner * 2 + 1] + amount.y / scale)
-                                                .coerceIn(0f, page.frameHeight.toFloat())
-                                            quad = q
-                                        }
-                                    },
-                                    onDragEnd = { dragCorner = -1 },
-                                    onDragCancel = { dragCorner = -1 },
-                                )
-                            },
-                    ) {
-                        val q = quad
-                        val pts = FloatArray(8) { i ->
-                            if (i % 2 == 0) q[i] * scale + off.x else q[i] * scale + off.y
-                        }
-                        drawPath(
-                            path = quadPath(pts),
-                            color = Color(0xFF4CD964),
-                            style = Stroke(width = 3.dp.toPx()),
-                        )
-                        for (i in 0 until 4) {
-                            val c = Offset(pts[i * 2], pts[i * 2 + 1])
-                            drawCircle(color = Color.White, radius = 10.dp.toPx(), center = c)
-                            drawCircle(color = Color(0xFF4CD964), radius = 7.dp.toPx(), center = c)
-                        }
-                    }
-                }
-                // Magnifier loupe (item 3): while a corner handle is dragged,
-                // a zoomed circular view around it with a crosshair, parked
-                // at the top so the finger never covers it.
-                val loupe = loupeBitmap
-                if (loupe != null) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 64.dp)
-                            .size(136.dp)
-                            .clip(CircleShape)
-                            .border(3.dp, Color.White, CircleShape)
-                            .background(Color.Black),
-                    ) {
-                        Image(
-                            bitmap = loupe.asImageBitmap(),
-                            contentDescription = "Magnified corner",
-                            contentScale = ContentScale.FillBounds,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val c = Offset(size.width / 2f, size.height / 2f)
-                            val arm = 30.dp.toPx()
-                            drawLine(
-                                Color(0xFF4CD964),
-                                Offset(c.x - arm, c.y), Offset(c.x + arm, c.y),
-                                strokeWidth = 3f,
-                            )
-                            drawLine(
-                                Color(0xFF4CD964),
-                                Offset(c.x, c.y - arm), Offset(c.x, c.y + arm),
-                                strokeWidth = 3f,
-                            )
-                        }
-                    }
-                }
+                CornerCanvas(
+                    bitmap = bmp,
+                    quad = working,
+                    onQuadChange = {
+                        manuallyChanged = true
+                        quad = it
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
     }
@@ -934,62 +821,6 @@ private fun defaultQuad(w: Int, h: Int): FloatArray = floatArrayOf(
     w * 0.9f, h * 0.9f,
     w * 0.1f, h * 0.9f,
 )
-
-/**
- * Loupe source (item 3): a ~260 px square crop of [frame] around [corner]
- * (given in [frameW]×[frameH] page coordinates), magnified to a fixed
- * 300 px wide bitmap. Returns null when the crop is impossible.
- */
-private fun cornerLoupe(
-    frame: Bitmap,
-    quad: FloatArray,
-    corner: Int,
-    frameW: Int,
-    frameH: Int,
-): Bitmap? {
-    if (corner !in 0..3 || frameW <= 0 || frameH <= 0) return null
-    if (frame.width <= 0 || frame.height <= 0) return null
-    val cx = (quad[corner * 2] * frame.width / frameW).roundToInt()
-    val cy = (quad[corner * 2 + 1] * frame.height / frameH).roundToInt()
-    val half = 130
-    val size = half * 2
-    val left = (cx - half).coerceIn(0, max(0, frame.width - size))
-    val top = (cy - half).coerceIn(0, max(0, frame.height - size))
-    val w = min(size, frame.width - left)
-    val h = min(size, frame.height - top)
-    if (w <= 0 || h <= 0) return null
-    return runCatching {
-        val crop = Bitmap.createBitmap(frame, left, top, w, h)
-        if (w == 300 && h == 300) {
-            crop
-        } else {
-            Bitmap.createScaledBitmap(crop, 300, (300f * h / w).roundToInt().coerceAtLeast(1), true)
-                .also { if (it !== crop) crop.recycle() }
-        }
-    }.getOrNull()
-}
-
-/** Index of the quad corner closest to [pos] (view coordinates), else -1. */
-private fun nearestCorner(quad: FloatArray, pos: Offset, scale: Float, off: Offset): Int {    var best = -1
-    var bestDist = Float.MAX_VALUE
-    for (i in 0 until 4) {
-        val cx = quad[i * 2] * scale + off.x
-        val cy = quad[i * 2 + 1] * scale + off.y
-        val d = hypot(pos.x - cx, pos.y - cy)
-        if (d < bestDist) {
-            bestDist = d
-            best = i
-        }
-    }
-    // Ignore drags that start nowhere near any corner.
-    return if (bestDist < 200f) best else -1
-}
-
-/** FIT mapping from a full-frame space into a view: scale + centered offset. */
-private fun fitTransform(frameW: Int, frameH: Int, viewW: Float, viewH: Float): Pair<Float, Offset> {
-    val scale = min(viewW / frameW, viewH / frameH)
-    return scale to Offset((viewW - frameW * scale) / 2f, (viewH - frameH * scale) / 2f)
-}
 
 /** FILL_CENTER mapping, for overlaying quads on the viewfinder. */
 private fun fillCenterTransform(frameW: Int, frameH: Int, viewW: Float, viewH: Float): Pair<Float, Offset> {
