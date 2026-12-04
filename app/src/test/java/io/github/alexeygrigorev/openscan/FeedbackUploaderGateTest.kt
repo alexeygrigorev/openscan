@@ -72,7 +72,7 @@ class FeedbackUploaderGateTest {
         assertEquals(1, recorder.uploads.size)
         val (url, file, contentType) = recorder.uploads.first()
         assertEquals("image/jpeg", contentType)
-        assertEquals("/tmp/page.jpg", file.path)
+        assertEquals(File("/tmp/page.jpg"), file)
         assertTrue(url.path.endsWith(".jpg"))
         // the file name must be a UUID (UUID.fromString throws otherwise)
         val name = url.path.substringAfterLast('/').removeSuffix(".jpg")
