@@ -81,8 +81,9 @@ private object QuadDetector {
     // foreign objects, so it is not a full-bleed page
     private const val COMPACT_TEXTURE_AF_MIN = 0.12 // a texture blob promoted over such a
     private const val COMPACT_TEXTURE_AF_MAX = 0.65 // frame winner must be document-sized,
-    private const val COMPACT_TEXTURE_FILL = 0.85   // solid,
-    private const val COMPACT_TEXTURE_PAP = 0.75    // and papery
+    private const val COMPACT_TEXTURE_FILL = 0.50   // non-ragged (sparse handwriting/backs leave
+    // smooth paper gaps inside the texture mask, down to TEXTURE_MIN_FILL),
+    private const val COMPACT_TEXTURE_PAP = 0.75    // and papery across its squared box
     private const val COMPACT_BOX_MAX_GROWTH = 1.35
     private const val TEXTURE_WIN = 17      // local-std window (px)
     private const val TEXTURE_STD_THRESH = 3.0 // gray std-dev over the window that
@@ -335,19 +336,28 @@ private object QuadDetector {
             // full-bleed page is paper edge to edge) and a solid papery texture
             // blob exists, that blob is the document.
             if (!best.texture && best.af > 0.90 && best.sup < 0.20 && best.pap < FRAME_PAP_MAX) {
-                cands.filter {
-                    it.texture && it.af in COMPACT_TEXTURE_AF_MIN..COMPACT_TEXTURE_AF_MAX &&
-                        it.fill >= COMPACT_TEXTURE_FILL && it.pap >= COMPACT_TEXTURE_PAP
-                }.maxByOrNull { it.score }?.let { compact ->
-                    dbg?.add(mapOf("promoted" to "compact texture over frame hull"))
-                    best = compact
-                    // The hull's 4-vertex fit can cut a blank corner of the
-                    // page (text-free receipt header); the bounding rectangle
-                    // of those vertices restores it.
-                    boundingRect(compact.q, sw, sh)?.let { box ->
-                        best = Cand(box, compact.score, compact.pap, polyArea(box) / frameArea, compact.sup, compact.fill, 0, true, compact.src)
+                cands.asSequence()
+                    .filter {
+                        it.texture && it.af in COMPACT_TEXTURE_AF_MIN..COMPACT_TEXTURE_AF_MAX &&
+                            it.fill >= COMPACT_TEXTURE_FILL && it.pap >= COMPACT_TEXTURE_PAP
                     }
-                }
+                    .mapNotNull { cand ->
+                        // The hull's 4-vertex fit can cut a blank corner of the
+                        // page (text-free receipt header); squaring restores it,
+                        // while diagonal/ragged noise that balloons > 1.35x or
+                        // annexes non-paper clutter in its box is rejected.
+                        val box = boundingRect(cand.q, sw, sh) ?: return@mapNotNull null
+                        if (paperishScore(box, hsv) < COMPACT_TEXTURE_PAP) return@mapNotNull null
+                        cand to box
+                    }
+                    .maxByOrNull { (cand, _) -> cand.score }
+                    ?.let { (compact, box) ->
+                        dbg?.add(mapOf("promoted" to "compact texture over frame hull"))
+                        best = Cand(
+                            box, compact.score, compact.pap, polyArea(box) / frameArea,
+                            compact.sup, compact.fill, 0, true, compact.src,
+                        )
+                    }
             }
         } else {
             dbg?.add(
@@ -531,7 +541,7 @@ private object QuadDetector {
         // when a nearly continuous neutral sheet fills it. Small elected quads
         // also need printing outside them; a blank desk is insufficient.
         if (polyArea(quad) < 0.98 * frameArea && framePaperish &&
-            hasFullSheetOutside(quad, hsv, rawEdges[1]!!)
+            hasFullSheetOutside(quad, hsv, rawEdges[1]!!, textureWinner = best.texture)
         ) {
             quad = frameQ.copyOf()
         }
@@ -995,7 +1005,12 @@ private object QuadDetector {
     }
 
     /** A frame-filling neutral sheet with printing beyond an interior latch. */
-    private fun hasFullSheetOutside(q: DoubleArray, hsv: Mat, edges: Mat): Boolean {
+    private fun hasFullSheetOutside(
+        q: DoubleArray,
+        hsv: Mat,
+        edges: Mat,
+        textureWinner: Boolean = false,
+    ): Boolean {
         val sheet = Mat()
         Core.inRange(hsv, Scalar(0.0, 0.0, 120.0), Scalar(179.0, 55.0, 255.0), sheet)
         val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(15.0, 15.0))
@@ -1008,7 +1023,10 @@ private object QuadDetector {
         val neutral = Core.countNonZero(sheet) >= 0.94 * hsv.rows() * hsv.cols()
         sheet.release()
         if (!coversFrame || !neutral) return false
-        if (polyArea(q) > 0.70 * hsv.rows() * hsv.cols()) return sheetFraction >= 0.999
+        // A texture-only winner owns no paper boundary — on an unbroken
+        // edge-to-edge neutral sheet (an already-cropped page or full-bleed
+        // page with wide blank margins) it is only the text block.
+        if (textureWinner || polyArea(q) > 0.70 * hsv.rows() * hsv.cols()) return sheetFraction >= 0.999
         val inside = Mat.zeros(hsv.rows(), hsv.cols(), org.opencv.core.CvType.CV_8UC1)
         val polygon = MatOfPoint(*Array(4) { i -> org.opencv.core.Point(q[2 * i], q[2 * i + 1]) })
         Imgproc.fillPoly(inside, listOf(polygon), Scalar(255.0))

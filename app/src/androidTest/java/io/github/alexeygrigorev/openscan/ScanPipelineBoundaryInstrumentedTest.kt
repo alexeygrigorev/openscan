@@ -62,8 +62,18 @@ class ScanPipelineBoundaryInstrumentedTest {
     }
 
     @Test
+    fun sparseReceiptBackOnPaleTableIsNotMergedIntoTheFrame() {
+        val image = receiptOnTable(onWarmTable = true, sparseBack = true)
+        try {
+            assertCorners(image, floatArrayOf(400f, 220f, 760f, 220f, 760f, 1180f, 400f, 1180f), 0.06)
+        } finally {
+            image.recycle()
+        }
+    }
+
+    @Test
     fun fullBleedPageWithSparseTextStaysFrameWide() {
-        val image = receiptOnTable(onWarmTable = false)
+        val image = receiptOnTable(onWarmTable = false, sparseBack = true)
         try {
             assertCorners(image, floatArrayOf(0f, 0f, 999f, 0f, 999f, 1399f, 0f, 1399f))
         } finally {
@@ -73,19 +83,40 @@ class ScanPipelineBoundaryInstrumentedTest {
 
     /**
      * A receipt barely paler than its surround: a warm tinted table (frame paperness below a
-     * full-bleed page) or neutral paper edge to edge (a sparse full-bleed page).
+     * full-bleed page) or neutral paper edge to edge (a sparse full-bleed page). When [sparseBack]
+     * is true, wide header/footer notes are connected through narrow mid-page handwriting and a
+     * faint bleed-through block, leaving large smooth paper margins inside the bounding box
+     * (texture fill ~0.60, < 0.85) with no Canny-visible outer border.
      */
-    private fun receiptOnTable(onWarmTable: Boolean): Bitmap {
+    private fun receiptOnTable(onWarmTable: Boolean, sparseBack: Boolean = false): Bitmap {
         val image = Bitmap.createBitmap(1000, 1400, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(image)
         canvas.drawColor(if (onWarmTable) Color.rgb(214, 200, 182) else Color.rgb(205, 202, 198))
         val paint = Paint()
         paint.color = if (onWarmTable) Color.rgb(221, 209, 192) else Color.rgb(213, 211, 208)
         canvas.drawRect(400f, 220f, 760f, 1180f, paint)
-        paint.color = Color.rgb(40, 40, 40)
-        paint.strokeWidth = 3f
-        for (y in 300..1100 step 26) {
-            canvas.drawLine(430f, y.toFloat(), 730f - (y % 5) * 18f, y.toFloat(), paint)
+        if (!sparseBack) {
+            paint.color = Color.rgb(40, 40, 40)
+            paint.strokeWidth = 3f
+            for (y in 300..1100 step 26) {
+                canvas.drawLine(430f, y.toFloat(), 730f - (y % 5) * 18f, y.toFloat(), paint)
+            }
+        } else {
+            paint.color = Color.rgb(65, 80, 125)
+            paint.strokeWidth = 3f
+            // Wide top handwritten lines
+            for (y in 280..420 step 30) {
+                canvas.drawLine(430f, y.toFloat(), 725f - (y % 3) * 15f, y.toFloat(), paint)
+            }
+            // Narrow center column (signature + faint QR bleed-through), leaving wide blank left/right paper gaps (fill ~0.55)
+            for (y in 450..1020 step 30) {
+                canvas.drawLine(520f, y.toFloat(), 640f, y.toFloat(), paint)
+            }
+            // Wide bottom footer lines
+            paint.color = if (onWarmTable) Color.rgb(155, 145, 132) else Color.rgb(155, 152, 148)
+            for (y in 1050..1120 step 30) {
+                canvas.drawLine(430f, y.toFloat(), 725f, y.toFloat(), paint)
+            }
         }
         return image
     }
