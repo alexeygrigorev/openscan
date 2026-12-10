@@ -3,14 +3,12 @@ package io.github.alexeygrigorev.openscan.ui
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.RotateRight
@@ -19,7 +17,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -45,7 +42,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -235,44 +231,30 @@ fun EditScreen(viewModel: EditViewModel, onBack: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Edit page", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text("Edit page") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
+                    IconButton(onClick = { filterPickerOpen = true }) {
+                        Icon(Icons.Filled.Tune, contentDescription = "Enhancement: ${effective.title}")
+                    }
+                    IconButton(onClick = { viewModel.editCorners() }, enabled = !busy && !redetecting && page != null) {
+                        Icon(Icons.Filled.Crop, contentDescription = "Edit corners")
+                    }
+                    IconButton(onClick = { viewModel.redetect() }, enabled = !busy && !redetecting) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Re-detect corners")
+                    }
+                    IconButton(onClick = { viewModel.rotate() }, enabled = !busy && !redetecting) {
+                        Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Rotate 90 degrees")
+                    }
                     IconButton(onClick = { confirmingDelete = true }) {
                         Icon(Icons.Filled.Delete, contentDescription = "Delete page")
                     }
                 },
             )
-        },
-        bottomBar = {
-            BottomAppBar {
-                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Row(
-                        modifier = Modifier
-                            .widthIn(max = 480.dp)
-                            .fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = { filterPickerOpen = true }) {
-                            Icon(Icons.Filled.Tune, contentDescription = "Enhancement: ${effective.title}")
-                        }
-                        IconButton(onClick = { viewModel.editCorners() }, enabled = !busy && !redetecting && page != null) {
-                            Icon(Icons.Filled.Crop, contentDescription = "Edit corners")
-                        }
-                        IconButton(onClick = { viewModel.redetect() }, enabled = !busy && !redetecting) {
-                            Icon(Icons.Filled.Refresh, contentDescription = "Re-detect corners")
-                        }
-                        IconButton(onClick = { viewModel.rotate() }, enabled = !busy && !redetecting) {
-                            Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Rotate 90 degrees")
-                        }
-                    }
-                }
-            }
         },
     ) { padding ->
         val current = page
