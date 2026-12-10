@@ -51,6 +51,46 @@ class ScanPipelineBoundaryInstrumentedTest {
     }
 
     @Test
+    fun paleReceiptOnPaleTableIsNotMergedIntoTheFrame() {
+        val image = receiptOnTable(onWarmTable = true)
+        try {
+            // The text block sits inside the receipt, so its margins are estimated, not measured.
+            assertCorners(image, floatArrayOf(400f, 220f, 760f, 220f, 760f, 1180f, 400f, 1180f), 0.06)
+        } finally {
+            image.recycle()
+        }
+    }
+
+    @Test
+    fun fullBleedPageWithSparseTextStaysFrameWide() {
+        val image = receiptOnTable(onWarmTable = false)
+        try {
+            assertCorners(image, floatArrayOf(0f, 0f, 999f, 0f, 999f, 1399f, 0f, 1399f))
+        } finally {
+            image.recycle()
+        }
+    }
+
+    /**
+     * A receipt barely paler than its surround: a warm tinted table (frame paperness below a
+     * full-bleed page) or neutral paper edge to edge (a sparse full-bleed page).
+     */
+    private fun receiptOnTable(onWarmTable: Boolean): Bitmap {
+        val image = Bitmap.createBitmap(1000, 1400, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(image)
+        canvas.drawColor(if (onWarmTable) Color.rgb(214, 200, 182) else Color.rgb(205, 202, 198))
+        val paint = Paint()
+        paint.color = if (onWarmTable) Color.rgb(221, 209, 192) else Color.rgb(213, 211, 208)
+        canvas.drawRect(400f, 220f, 760f, 1180f, paint)
+        paint.color = Color.rgb(40, 40, 40)
+        paint.strokeWidth = 3f
+        for (y in 300..1100 step 26) {
+            canvas.drawLine(430f, y.toFloat(), 730f - (y % 5) * 18f, y.toFloat(), paint)
+        }
+        return image
+    }
+
+    @Test
     fun clippedSpreadFollowsBrightSpineInPortraitAndLandscape() {
         val image = spreadFixture(brightSpine = true)
         val turned = Bitmap.createBitmap(image, 0, 0, image.width, image.height,
@@ -89,10 +129,10 @@ class ScanPipelineBoundaryInstrumentedTest {
         return image
     }
 
-    private fun assertCorners(image: Bitmap, expected: FloatArray) {
+    private fun assertCorners(image: Bitmap, expected: FloatArray, toleranceFrac: Double = 0.02) {
         val quad = ScanPipeline.detectQuad(image)
         assertNotNull("document quad", quad)
-        val tolerance = 0.02 * hypot(image.width.toDouble(), image.height.toDouble())
+        val tolerance = toleranceFrac * hypot(image.width.toDouble(), image.height.toDouble())
         for (i in 0..3) {
             val distance = hypot((quad!![2 * i] - expected[2 * i]).toDouble(),
                 (quad[2 * i + 1] - expected[2 * i + 1]).toDouble())

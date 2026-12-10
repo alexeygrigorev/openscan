@@ -77,6 +77,13 @@ private object QuadDetector {
     // are promoted to the frame
     private const val RESCUE_AF = 0.10    // winners smaller than this (or merged
     // near-full-frame quads with no boundary evidence) trigger the texture rescue
+    private const val FRAME_PAP_MAX = 0.85 // a frame-wide winner below this paperness holds
+    // foreign objects, so it is not a full-bleed page
+    private const val COMPACT_TEXTURE_AF_MIN = 0.12 // a texture blob promoted over such a
+    private const val COMPACT_TEXTURE_AF_MAX = 0.65 // frame winner must be document-sized,
+    private const val COMPACT_TEXTURE_FILL = 0.85   // solid,
+    private const val COMPACT_TEXTURE_PAP = 0.75    // and papery
+    private const val COMPACT_BOX_MAX_GROWTH = 1.35
     private const val TEXTURE_WIN = 17      // local-std window (px)
     private const val TEXTURE_STD_THRESH = 3.0 // gray std-dev over the window that
     // counts as textured (ruled lines ≈ 2–6, text/crumple folds ≫; smooth desk < 1)
@@ -321,6 +328,27 @@ private object QuadDetector {
             }
             cands.sortByDescending { it.score }
             best = cands[0]
+            // A merged frame-wide winner outranks the compact texture read on
+            // scenes where the table is as pale as the paper (white receipt on
+            // a white desk): the frame hull scores on area alone. When the
+            // frame also holds foreign objects (pap < FRAME_PAP_MAX — a
+            // full-bleed page is paper edge to edge) and a solid papery texture
+            // blob exists, that blob is the document.
+            if (!best.texture && best.af > 0.90 && best.sup < 0.20 && best.pap < FRAME_PAP_MAX) {
+                cands.filter {
+                    it.texture && it.af in COMPACT_TEXTURE_AF_MIN..COMPACT_TEXTURE_AF_MAX &&
+                        it.fill >= COMPACT_TEXTURE_FILL && it.pap >= COMPACT_TEXTURE_PAP
+                }.maxByOrNull { it.score }?.let { compact ->
+                    dbg?.add(mapOf("promoted" to "compact texture over frame hull"))
+                    best = compact
+                    // The hull's 4-vertex fit can cut a blank corner of the
+                    // page (text-free receipt header); the bounding rectangle
+                    // of those vertices restores it.
+                    boundingRect(compact.q, sw, sh)?.let { box ->
+                        best = Cand(box, compact.score, compact.pap, polyArea(box) / frameArea, compact.sup, compact.fill, 0, true, compact.src)
+                    }
+                }
+            }
         } else {
             dbg?.add(
                 mapOf(
@@ -533,6 +561,18 @@ private object QuadDetector {
         }
         val pts = Array(4) { i -> (quad[2 * i] / scale) to (quad[2 * i + 1] / scale) }
         return FloatArray(8) { d -> if (d % 2 == 0) pts[d / 2].first.toFloat() else pts[d / 2].second.toFloat() }
+    }
+
+    /** Min-area rectangle around [q] (TL,TR,BR,BL), clamped into the frame; null when it would balloon. */
+    private fun boundingRect(q: DoubleArray, sw: Int, sh: Int): DoubleArray? {
+        val pts = MatOfPoint2f(*Array(4) { org.opencv.core.Point(q[2 * it], q[2 * it + 1]) })
+        val rot = Imgproc.minAreaRect(pts)
+        pts.release()
+        if (rot.size.width < 1 || rot.size.height < 1) return null
+        val boxPts = Array(4) { org.opencv.core.Point() }
+        rot.points(boxPts)
+        val box = orderCorners(boxPts.map { it.x.coerceIn(0.0, sw - 1.0) to it.y.coerceIn(0.0, sh - 1.0) })
+        return if (polyArea(box) <= COMPACT_BOX_MAX_GROWTH * polyArea(q)) box else null
     }
 
     /** Python-like add(): paperness floors, desk-merge rejection, scoring. */
